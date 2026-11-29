@@ -109,7 +109,7 @@ fi
 if ! command -v yq &> /dev/null
 then
     echo "Error: yq is not installed. Please install yq to proceed."
-    echo "Installation instructions: https://github.com/mikefarah/yq/#install"
+    echo "Install the pinned, checksum-verified yq described in README.md (Install yq)"
     exit 1
 fi
 

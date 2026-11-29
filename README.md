@@ -110,7 +110,8 @@ thresholds, not 0.5. Definitions, thresholds and the sensitivity and specificity
 4. **Install yq required to run scripts/run_sweep.sh**:
 
    ```bash
-   wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/bin/yq && \
+   wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O /usr/bin/yq && \
+   echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  /usr/bin/yq" | sha256sum -c - && \
    chmod +x /usr/bin/yq
    ```
 
@@ -355,6 +356,8 @@ Supported model selectors:
 Each config's `vasovision_main_structures` key sets which coronary systems reach the model, after the diagnostic-phase selection (default: Left + Right Coronary). Run one model per container call, e.g. `-e DEEPCORO_BASE_CONFIG=config/linear_probing/CathEF/docker_base_config_cathef.yaml`. The build fails if `DEEPCORO_MODELS` is missing or invalid, or with a model-specific access error when the Hugging Face token cannot access a requested gated repository.
 
 The API key is only used during the build and is **not** persisted in the final image.
+
+Orion and HeartWise_StatPlots are installed from the full commit hashes in the `ORION_COMMIT` and `HEARTWISE_STATPLOTS_COMMIT` build arguments of the `dockerfile`; the build fails if the checkout does not match. Update those pins (after reviewing the upstream changes) and rebuild to pick up new versions.
 
 ### Run Docker
 **Requirements:**

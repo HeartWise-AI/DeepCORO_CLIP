@@ -13,11 +13,23 @@ FROM pytorch/pytorch:2.14.0-cuda13.0-cudnn9-runtime
 
 RUN apt update && apt upgrade -y && apt install -y git wget libgl1-mesa-glx libglib2.0-0
 
-RUN wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/bin/yq && \
+ARG YQ_VERSION=v4.54.3
+ARG YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+RUN wget https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64 -O /usr/bin/yq && \
+    echo "${YQ_SHA256}  /usr/bin/yq" | sha256sum -c - && \
     chmod +x /usr/bin/yq
 
-RUN git clone https://github.com/HeartWise-AI/Orion.git /opt/Orion
-RUN git clone https://github.com/HeartWise-AI/HeartWise_StatPlots.git /opt/HeartWise_StatPlots
+# Orion and HeartWise_StatPlots run inside the inference pipeline, so they are
+# installed from reviewed commits, never from the default branch. Bump these
+# full commit hashes (and rebuild) to take upstream changes.
+ARG ORION_COMMIT=08cbe82695f7c0baff7adc0c3fe6b4da2b43fee3
+ARG HEARTWISE_STATPLOTS_COMMIT=aba58379f29d54227bb919135eb09b2db874ceb4
+RUN git clone --no-checkout https://github.com/HeartWise-AI/Orion.git /opt/Orion && \
+    git -C /opt/Orion checkout --detach "${ORION_COMMIT}" && \
+    test "$(git -C /opt/Orion rev-parse HEAD)" = "${ORION_COMMIT}"
+RUN git clone --no-checkout https://github.com/HeartWise-AI/HeartWise_StatPlots.git /opt/HeartWise_StatPlots && \
+    git -C /opt/HeartWise_StatPlots checkout --detach "${HEARTWISE_STATPLOTS_COMMIT}" && \
+    test "$(git -C /opt/HeartWise_StatPlots rev-parse HEAD)" = "${HEARTWISE_STATPLOTS_COMMIT}"
 
 COPY uv.lock .
 COPY pyproject.toml .

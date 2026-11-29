@@ -359,6 +359,8 @@ The API key is only used during the build and is **not** persisted in the final 
 
 Orion and HeartWise_StatPlots are installed from the full commit hashes in the `ORION_COMMIT` and `HEARTWISE_STATPLOTS_COMMIT` build arguments of the `dockerfile`; the build fails if the checkout does not match. Update those pins (after reviewing the upstream changes) and rebuild to pick up new versions.
 
+The image runs as the non-root user `deepcoro` (UID `10001` by default). Add `--build-arg APP_UID=$(id -u)` to the build command to use your host UID, so the container can write to the folders you mount.
+
 ### Run Docker
 **Requirements:**
 * Provide a comma-separated CSV with a `DICOMPath` column.
@@ -401,7 +403,7 @@ docker run --rm --gpus all --ipc=host \
    - `--ipc=host` is recommended for this inference pipeline because PyTorch video loading can exhaust Docker's default shared memory allocation. If you do not want to share the host IPC namespace, use a sufficiently large `--shm-size` instead.
    - if you use `--rm` without mounting `/workspace/results`, the generated result files are removed with the container.
    - it is better to create the host output folders yourself first, for example `mkdir -p /path/to/your/results /path/to/your/tmp`, to avoid Docker creating them as `root`.
-   - files written through the mounted results folder are typically owned by `root` because the container runs as root by default; if you want host-owned outputs, you can try adding `--user $(id -u):$(id -g)` to `docker run` if your mounted folders have compatible permissions.
+   - the container runs as the non-root `deepcoro` user, so the mounted results and tmp folders must be writable by the image's `APP_UID` (build with `--build-arg APP_UID=$(id -u)` to get host-owned outputs).
 
 
 ## Model Architecture

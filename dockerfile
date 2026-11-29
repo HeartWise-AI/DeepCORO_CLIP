@@ -70,4 +70,12 @@ RUN --mount=type=secret,id=api_key,target=/workspace/api_key.json \
 RUN --mount=type=secret,id=api_key,target=/workspace/utils/api_key.json \
     cd utils && python download_pretrained_weights.py --models "${DEEPCORO_MODELS}"
 
+# Code, the venv and weights stay root-owned and read-only for the runtime user;
+# it only gets the directories the pipeline writes to.
+ARG APP_UID=10001
+RUN useradd --create-home --non-unique --uid "${APP_UID}" deepcoro && \
+    chown deepcoro:deepcoro /workspace && \
+    install -d -o deepcoro -g deepcoro /workspace/results /workspace/tmp /app/tmp
+USER deepcoro
+
 CMD ["/bin/bash"]

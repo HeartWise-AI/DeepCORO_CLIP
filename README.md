@@ -315,7 +315,7 @@ The container must be able to see the files referenced in `DICOMPath`. If your C
 
 ### Build Docker Image
 
-VasoVision and the selected DeepCORO-CLIP model weights are downloaded at build time using a Docker BuildKit secret. Place your `api_key.json` (containing `HUGGING_FACE_API_KEY`) in the project root, then explicitly select stenosis, MACE, or both with the required `DEEPCORO_MODELS` build argument:
+VasoVision and the selected DeepCORO-CLIP model weights are downloaded at build time using a Docker BuildKit secret. VasoVision is fetched at the commit pinned in `utils/download_vasovision.py` and the build fails if `vaso_vision.pt` does not match its recorded sha256; update both values together to adopt a new checkpoint. Place your `api_key.json` (containing `HUGGING_FACE_API_KEY`) in the project root, then explicitly select stenosis, MACE, or both with the required `DEEPCORO_MODELS` build argument:
 
 ``` bash
 # Stenosis only

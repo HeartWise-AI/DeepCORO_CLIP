@@ -29,7 +29,11 @@ DICOM_TAGS = {
     'frame_height': (0x028, 0x0011),
     'frame_width': (0x028, 0x0010),
     'frame_rate': (0x08, 0x2144),
-    'series_times': (0x0008, 0x0031)
+    'series_times': (0x0008, 0x0031),
+    'series_date': (0x0008, 0x0021),
+    'study_date': (0x0008, 0x0020),
+    'study_time': (0x0008, 0x0030),
+    'study_instance_uid': (0x0020, 0x000D)
 }
 
 REGRESSION_COLUMNS = [

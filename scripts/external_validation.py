@@ -17,7 +17,9 @@ from typing import Optional
 from utils.dicoms import process_dicom_video
 from utils.external_validation_constants import (
     MODEL_MAPPING,
-    BINARY_COLUMNS
+    BINARY_COLUMNS,
+    STENOSIS_BINARY_CUTOFF_PERCENT,
+    LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT,
 )
 from utils.orion_runtime_patches import apply_orion_runtime_patches
 
@@ -155,11 +157,17 @@ def should_skip_vasovision() -> bool:
     return value in {"1", "true", "yes", "y"}
 
 
+def is_missing_allowed_target(label: str) -> bool:
+    return label.endswith('_stenosis_binary')
+
+
 def ensure_deepcoro_target_columns(df: pd.DataFrame) -> pd.DataFrame:
     """
     Preserve the full DeepCORO target schema for validation-capable Docker runs.
     Missing columns are created and missing values are filled with 0.0 under the
     user's stated assumption that empty target cells represent negative/normal.
+    Stenosis binary labels are the exception: they stay NaN when neither the
+    label nor the stenosis percent was supplied, and are masked downstream.
     """
     if not should_fill_missing_deepcoro_targets():
         return df
@@ -170,15 +178,18 @@ def ensure_deepcoro_target_columns(df: pd.DataFrame) -> pd.DataFrame:
 
     missing_columns = [label for label in target_labels if label not in df.columns]
     for label in missing_columns:
-        df[label] = 0.0
+        df[label] = np.nan if is_missing_allowed_target(label) else 0.0
 
-    existing_target_labels = [label for label in target_labels if label in df.columns]
-    if existing_target_labels:
-        df[existing_target_labels] = df[existing_target_labels].fillna(0.0)
+    filled_target_labels = [
+        label for label in target_labels
+        if label in df.columns and not is_missing_allowed_target(label)
+    ]
+    if filled_target_labels:
+        df[filled_target_labels] = df[filled_target_labels].fillna(0.0)
 
     if missing_columns:
         logger.info(
-            "Added %d missing DeepCORO target columns with default 0.0 values. Examples: %s",
+            "Added %d missing DeepCORO target columns with default 0.0 values (NaN for stenosis binary labels). Examples: %s",
             len(missing_columns),
             missing_columns[:5],
         )
@@ -321,7 +332,10 @@ def resolve_deepcoro_run_mode(
         )
         return "inference"
 
-    null_columns = [label for label in target_labels if df[label].isna().any()]
+    null_columns = [
+        label for label in target_labels
+        if not is_missing_allowed_target(label) and df[label].isna().any()
+    ]
     if null_columns:
         logger.warning(
             "DeepCORO validation labels contain null values after filtering; switching to inference mode. "
@@ -486,6 +500,28 @@ def _parse_stenosis_value(value) -> Optional[float]:
     return max(values)
 
 
+def derive_stenosis_binary(percent: pd.Series, column: str) -> pd.Series:
+    """Binary stenosis label from a parsed percent column; missing percents stay NaN."""
+    cutoff = (
+        LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT
+        if column == 'left_main_stenosis'
+        else STENOSIS_BINARY_CUTOFF_PERCENT
+    )
+    return percent.ge(cutoff).astype(float).where(percent.notna())
+
+
+def parse_supplied_binary_label(labels: pd.Series, column: str) -> pd.Series:
+    """Supplied 0/1 labels as float; anything else becomes NaN."""
+    parsed = pd.to_numeric(labels, errors='coerce').astype(float)
+    parsed = parsed.where(parsed.isin([0.0, 1.0]))
+    invalid = int(labels.notna().sum()) - int(parsed.notna().sum())
+    if invalid > 0:
+        logger.warning(
+            f"Column {column}: {invalid} supplied values are not 0/1 and will be derived from the stenosis percent"
+        )
+    return parsed
+
+
 def validate_input_dataframe(df: pd.DataFrame) -> None:
     required_columns = {"DICOMPath"}
     missing_columns = sorted(required_columns - set(df.columns))
@@ -594,7 +630,13 @@ def preprocess_dataset(
             logger.warning(
                 f"Column {column}: failed to parse {failed_to_parse} non-null stenosis values to numeric"
             )
-        df[f'{column}_binary'] = df[column].fillna(-np.inf).gt(70).astype(int)
+        binary_column = f'{column}_binary'
+        derived = derive_stenosis_binary(df[column], column)
+        if binary_column in df.columns:
+            supplied = parse_supplied_binary_label(df[binary_column], binary_column)
+            df[binary_column] = supplied.where(supplied.notna(), derived)
+        else:
+            df[binary_column] = derived
 
     # Rename columns EXAM_ID and StudyInstanceUID
     rename_map = {'ss_patient_id': 'Patient_ID'}

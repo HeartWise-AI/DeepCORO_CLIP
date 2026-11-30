@@ -53,6 +53,11 @@ REGRESSION_COLUMNS = [
     'lvp_stenosis'
 ]
 
+# Published label definition (config/inference/zcb8cu0l_thresholds.json):
+# stenosis >= 70 percent, left main >= 50 percent
+STENOSIS_BINARY_CUTOFF_PERCENT = 70
+LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT = 50
+
 BINARY_COLUMNS = [
     'prox_rca_calcif_binary',
     'mid_rca_calcif_binary', 

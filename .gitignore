@@ -60,6 +60,7 @@ results/
 # CSV
 *.csv
 reports/
+anonymization_linkage/
 api_key.json
 
 # Videos

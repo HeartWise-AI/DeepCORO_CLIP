@@ -11,7 +11,7 @@ def find_study_by_filename_pattern(pattern, predictions_csv_path):
     Find actual StudyInstanceUIDs by searching for a pattern in FileName.
     
     Args:
-        pattern: String to search for in FileName (e.g., '1.2.392.200036.9116.1467.20170720125102258.4.2')
+        pattern: String to search for in FileName (e.g., '<StudyInstanceUID>')
         predictions_csv_path: Path to individual_predictions CSV file
     
     Returns:
@@ -97,8 +97,11 @@ def check_study_in_final_metrics(study_uids, study_metrics_csv_path):
         print(f"   ❌ Error checking study metrics: {e}")
 
 if __name__ == "__main__":
-    # Example usage
-    PATTERN = "1.2.392.200036.9116.1467.20170720125102258.4.2"
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Map a FileName pattern to StudyInstanceUIDs")
+    parser.add_argument("pattern", help="FileName substring to search for (e.g. a StudyInstanceUID)")
+    PATTERN = parser.parse_args().pattern
     PREDICTIONS_CSV = "ground_truth_comparison_results/individual_predictions_val_epoch0.csv"
     STUDY_METRICS_CSV = "ground_truth_comparison_results/study_level_metrics_val_epoch0.csv"
     

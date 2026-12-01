@@ -110,10 +110,13 @@ thresholds, not 0.5. Definitions, thresholds and the sensitivity and specificity
 4. **Install yq required to run scripts/run_sweep.sh**:
 
    ```bash
-   wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O /usr/bin/yq && \
-   echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  /usr/bin/yq" | sha256sum -c - && \
-   chmod +x /usr/bin/yq
+   wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O yq_linux_amd64 && \
+   echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  yq_linux_amd64" | sha256sum -c - && \
+   install -m 0755 yq_linux_amd64 /usr/bin/yq && \
+   rm yq_linux_amd64
    ```
+
+   The version and SHA-256 are pinned to match the `dockerfile`; do not install from the `releases/latest` URL.
 
 5. **Log into Weights & Biases required for sweep**:
 
@@ -316,7 +319,7 @@ The container must be able to see the files referenced in `DICOMPath`. If your C
 
 ### Build Docker Image
 
-VasoVision and the selected DeepCORO-CLIP model weights are downloaded at build time using a Docker BuildKit secret. Place your `api_key.json` (containing `HUGGING_FACE_API_KEY`) in the project root, then explicitly select stenosis, MACE, or both with the required `DEEPCORO_MODELS` build argument:
+VasoVision and the selected DeepCORO-CLIP model weights are downloaded at build time using a Docker BuildKit secret. VasoVision is fetched at the commit pinned in `utils/download_vasovision.py` and the build fails if `vaso_vision.pt` does not match its recorded sha256; update both values together to adopt a new checkpoint. Place your `api_key.json` (containing `HUGGING_FACE_API_KEY`) in the project root, then explicitly select stenosis, MACE, or both with the required `DEEPCORO_MODELS` build argument:
 
 ``` bash
 # Stenosis only
@@ -560,6 +563,15 @@ Contributions to DeepCoro_CLIP repository are welcome! Please follow these steps
 3. Make your changes and commit them with clear, descriptive messages
 4. Push your changes to your fork
 5. Submit a pull request to the main repository
+
+## 📄 License
+
+- **Code:** the source code in this repository is licensed under the [Apache License 2.0](LICENSE).
+- **Model weights:** the trained weights and checkpoints released by this project (Hugging Face
+  `heartwise/deepcoro_clip_*` and related) are licensed under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/legalcode). See
+  [LICENSE-WEIGHTS.md](LICENSE-WEIGHTS.md).
+- The models are for research use only. They are not a medical device and must not be used for clinical decisions.
 
 ## 📚 Citation
 

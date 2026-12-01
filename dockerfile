@@ -13,11 +13,12 @@ FROM pytorch/pytorch:2.14.0-cuda13.0-cudnn9-runtime
 
 RUN apt update && apt upgrade -y && apt install -y git wget libgl1-mesa-glx libglib2.0-0
 
-ARG YQ_VERSION=v4.54.3
-ARG YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-RUN wget https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64 -O /usr/bin/yq && \
-    echo "${YQ_SHA256}  /usr/bin/yq" | sha256sum -c - && \
-    chmod +x /usr/bin/yq
+# yq is pinned by version and SHA-256 (from the release's `checksums` asset);
+# bump both together.
+RUN wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O yq_linux_amd64 && \
+    echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  yq_linux_amd64" | sha256sum -c - && \
+    install -m 0755 yq_linux_amd64 /usr/bin/yq && \
+    rm yq_linux_amd64
 
 # Orion and HeartWise_StatPlots run inside the inference pipeline, so they are
 # installed from reviewed commits, never from the default branch. Bump these

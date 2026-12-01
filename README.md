@@ -556,6 +556,15 @@ Contributions to DeepCoro_CLIP repository are welcome! Please follow these steps
 4. Push your changes to your fork
 5. Submit a pull request to the main repository
 
+## 📄 License
+
+- **Code:** the source code in this repository is licensed under the [Apache License 2.0](LICENSE).
+- **Model weights:** the trained weights and checkpoints released by this project (Hugging Face
+  `heartwise/deepcoro_clip_*` and related) are licensed under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/legalcode). See
+  [LICENSE-WEIGHTS.md](LICENSE-WEIGHTS.md).
+- The models are for research use only. They are not a medical device and must not be used for clinical decisions.
+
 ## 📚 Citation
 
 If you find this repository useful, please cite our work:

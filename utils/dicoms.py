@@ -1,10 +1,26 @@
+import os
 import cv2
+import hashlib
 import pydicom
+import tempfile
 import numpy as np
 from pathlib import Path
 from typing import Optional, Tuple
 
 from utils.external_validation_constants import DICOM_TAGS
+
+
+def dicom_source_key(input_path: str) -> str:
+    return str(Path(input_path).resolve())
+
+
+def dicom_output_path(input_path: str, output_path: str) -> str:
+    """
+    AVI path for a DICOM, unique per source file so that DICOMs sharing a
+    basename in different folders never share an output video.
+    """
+    digest: str = hashlib.sha256(dicom_source_key(input_path).encode("utf-8")).hexdigest()
+    return str(Path(output_path) / f"{Path(input_path).stem}_{digest[:32]}.avi")
 
 
 def process_dicom_video(
@@ -27,11 +43,7 @@ def process_dicom_video(
         print(f"Warning: Could not extract acquisition time from {input_path}: {e}")
         return None, None, "error"
 
-    output_filename: Path = Path(input_path).stem + '.avi'
-    output_path_str: str = str(Path(output_path) / output_filename)
-
-    if Path(output_path_str).exists():
-        return output_path_str, series_times, "video"
+    output_path_str: str = dicom_output_path(input_path, output_path)
 
     video: np.ndarray = ds.pixel_array
 
@@ -63,13 +75,25 @@ def process_dicom_video(
         print(f"Error in reading {input_path}")
         return None, series_times, "error"
 
-    fourcc: int = cv2.VideoWriter_fourcc("M", "J", "P", "G")
-    out: cv2.VideoWriter = cv2.VideoWriter(output_path_str, fourcc, fps, (frame_width, frame_height))
+    # A file already at output_path_str may not come from this source, so it is
+    # never reused: write privately, then rename over it.
+    fd, partial_path = tempfile.mkstemp(suffix='.avi', prefix='.partial_', dir=output_path)
+    os.close(fd)
+    try:
+        fourcc: int = cv2.VideoWriter_fourcc("M", "J", "P", "G")
+        out: cv2.VideoWriter = cv2.VideoWriter(partial_path, fourcc, fps, (frame_width, frame_height))
+        if not out.isOpened():
+            print(f"Error: Could not open video writer for {input_path}")
+            return None, series_times, "error"
 
-    conversion_fn: int = cv2.COLOR_GRAY2BGR if photometrics in ('MONOCHROME1', 'MONOCHROME2') else cv2.COLOR_RGB2BGR
-    for frame in ds.pixel_array:
-        frame_bgr: np.ndarray = cv2.cvtColor(frame, conversion_fn)
-        out.write(frame_bgr)
+        conversion_fn: int = cv2.COLOR_GRAY2BGR if photometrics in ('MONOCHROME1', 'MONOCHROME2') else cv2.COLOR_RGB2BGR
+        for frame in video:
+            frame_bgr: np.ndarray = cv2.cvtColor(frame, conversion_fn)
+            out.write(frame_bgr)
 
-    out.release()
+        out.release()
+        os.replace(partial_path, output_path_str)
+    finally:
+        if os.path.exists(partial_path):
+            os.remove(partial_path)
     return output_path_str, series_times, "video"

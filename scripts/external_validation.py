@@ -14,7 +14,7 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import Optional
 
-from utils.dicoms import process_dicom_video
+from utils.dicoms import dicom_output_path, dicom_source_key, process_dicom_video
 from utils.external_validation_constants import (
     MODEL_MAPPING,
     BINARY_COLUMNS
@@ -764,6 +764,15 @@ def main(args: dict):
             rows_to_discard: list[int] = []
             filepath_mapping: dict[str, str] = {}
             series_times_mapping: dict[str, str] = {}
+
+            output_sources: dict[str, str] = {}
+            for dicom_filepath in dicom_filepaths:
+                avi_filepath = dicom_output_path(dicom_filepath, str(tmp_dir))
+                source = dicom_source_key(dicom_filepath)
+                if output_sources.setdefault(avi_filepath, source) != source:
+                    raise ValueError(
+                        f"DICOM files {output_sources[avi_filepath]} and {source} map to the same AVI {avi_filepath}"
+                    )
 
             process_args = [(dicom_filepath, str(tmp_dir)) for dicom_filepath in dicom_filepaths]
             num_workers = min(mp.cpu_count(), len(dicom_filepaths), 8)

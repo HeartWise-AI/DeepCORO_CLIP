@@ -145,7 +145,7 @@ def get_deepcoro_main_structures(config_path: Optional[Path] = None) -> list[str
     return list(structures)
 
 
-def should_fill_missing_deepcoro_targets() -> bool:
+def deepcoro_targets_required() -> bool:
     requested_mode = os.environ.get("DEEPCORO_RUN_MODE", "inference").strip().lower()
     return requested_mode in {"val", "auto"}
 
@@ -155,35 +155,31 @@ def should_skip_vasovision() -> bool:
     return value in {"1", "true", "yes", "y"}
 
 
-def ensure_deepcoro_target_columns(df: pd.DataFrame) -> pd.DataFrame:
+def validate_deepcoro_targets(df: pd.DataFrame, target_labels: list[str]) -> None:
     """
-    Preserve the full DeepCORO target schema for validation-capable Docker runs.
-    Missing columns are created and missing values are filled with 0.0 under the
-    user's stated assumption that empty target cells represent negative/normal.
+    Validation scores predictions against the target columns as ground truth, so
+    every target must be present and recorded. Missing labels are never imputed.
     """
-    if not should_fill_missing_deepcoro_targets():
-        return df
-
-    target_labels = get_deepcoro_target_labels()
-    if not target_labels:
-        return df
-
     missing_columns = [label for label in target_labels if label not in df.columns]
-    for label in missing_columns:
-        df[label] = 0.0
+    null_columns = [
+        label
+        for label in target_labels
+        if label in df.columns
+        and (df[label].isna() | df[label].astype(str).str.strip().eq("")).any()
+    ]
+    if not missing_columns and not null_columns:
+        return
 
-    existing_target_labels = [label for label in target_labels if label in df.columns]
-    if existing_target_labels:
-        df[existing_target_labels] = df[existing_target_labels].fillna(0.0)
-
+    problems = []
     if missing_columns:
-        logger.info(
-            "Added %d missing DeepCORO target columns with default 0.0 values. Examples: %s",
-            len(missing_columns),
-            missing_columns[:5],
-        )
-
-    return df
+        problems.append(f"missing target columns: {missing_columns}")
+    if null_columns:
+        problems.append(f"target columns with empty values: {null_columns}")
+    raise ValueError(
+        "DeepCORO validation requires every target label to be recorded; "
+        + "; ".join(problems)
+        + ". Provide the labels or run with DEEPCORO_RUN_MODE=inference."
+    )
 
 
 def _resolve_existing_project_path(path_value: str) -> Optional[Path]:
@@ -290,8 +286,9 @@ def resolve_deepcoro_run_mode(
 ) -> str:
     """
     Default the Docker workflow to inference mode. Set DEEPCORO_RUN_MODE=auto
-    to restore schema-based mode selection, or set DEEPCORO_RUN_MODE explicitly
-    to force a supported mode.
+    to validate when the config defines target labels, or set DEEPCORO_RUN_MODE
+    explicitly to force a supported mode. Validation (val or auto) fails when any
+    target label is missing or empty.
     """
     requested_mode = os.environ.get("DEEPCORO_RUN_MODE", "inference").strip().lower()
     supported_modes = {"inference", "val", "test", "train", "auto"}
@@ -302,35 +299,17 @@ def resolve_deepcoro_run_mode(
         )
         return "inference"
 
-    if requested_mode != "auto":
+    if requested_mode not in {"val", "auto"}:
         logger.info("Using DeepCORO run mode: %s", requested_mode)
         return requested_mode
 
     target_labels = get_deepcoro_target_labels(config_path)
-    if not target_labels:
+    if requested_mode == "auto" and not target_labels:
         logger.warning("No DeepCORO target labels found in %s; using inference mode.", config_path)
         return "inference"
 
-    missing_columns = [label for label in target_labels if label not in df.columns]
-    if missing_columns:
-        logger.warning(
-            "DeepCORO validation labels are incomplete; switching to inference mode. "
-            "Missing %d target columns. Examples: %s",
-            len(missing_columns),
-            missing_columns[:5],
-        )
-        return "inference"
-
-    null_columns = [label for label in target_labels if df[label].isna().any()]
-    if null_columns:
-        logger.warning(
-            "DeepCORO validation labels contain null values after filtering; switching to inference mode. "
-            "Affected target columns: %d. Examples: %s",
-            len(null_columns),
-            null_columns[:5],
-        )
-        return "inference"
-
+    validate_deepcoro_targets(df, target_labels)
+    logger.info("Using DeepCORO run mode: val")
     return "val"
 
 
@@ -594,7 +573,7 @@ def preprocess_dataset(
             logger.warning(
                 f"Column {column}: failed to parse {failed_to_parse} non-null stenosis values to numeric"
             )
-        df[f'{column}_binary'] = df[column].fillna(-np.inf).gt(70).astype(int)
+        df[f'{column}_binary'] = df[column].gt(70).astype("Int64").where(df[column].notna())
 
     # Rename columns EXAM_ID and StudyInstanceUID
     rename_map = {'ss_patient_id': 'Patient_ID'}
@@ -602,17 +581,14 @@ def preprocess_dataset(
         rename_map['ss_event_cath_id'] = 'StudyInstanceUID'
     df.rename(columns=rename_map, inplace=True)
 
-    df = ensure_deepcoro_target_columns(df)
-
-    protected_columns = set(get_deepcoro_target_labels()) if should_fill_missing_deepcoro_targets() else set()
+    if deepcoro_targets_required():
+        validate_deepcoro_targets(df, get_deepcoro_target_labels())
 
     # Identify and remove empty columns
     empty_columns = []
     for column in df.columns.tolist():
         value_counts = df[column].value_counts()
         if value_counts.empty:
-            if column in protected_columns:
-                continue
             empty_columns.append(column)
             print(f"EMPTY COLUMN: {column}")
             print('--------------------------------')

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Deep learning model for angiogram video interpretation using contrastive learning"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "Apache-2.0"
 authors = [
     { name = "Robert Avram", email = "robert.avram.md@gmail.com" }
 ]

@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 from tqdm import tqdm
 import logging
+import os
 from pathlib import Path
 import secrets
 import json
@@ -79,7 +80,7 @@ def process_data_optimized(df_inference, df_ground_truth, columns_oi):
             if study_uid is None:
                 not_found_count += 1
                 if not_found_count <= 5:  # Log first 5 missing entries
-                    logger.warning(f"StudyInstanceUID not found for video: {first_video}")
+                    logger.warning(f"StudyInstanceUID not found for first video at row {idx}")
                 continue
             
             # Find matching rows in ground truth
@@ -91,11 +92,11 @@ def process_data_optimized(df_inference, df_ground_truth, columns_oi):
                 processed_count += 1
             else:
                 not_found_count += 1
-                logger.warning(f"No matching StudyInstanceUID found: {study_uid}")
+                logger.warning(f"No matching StudyInstanceUID found for row {idx}")
                 
         except (ValueError, SyntaxError) as e:
             error_count += 1
-            logger.error(f"Error parsing video_name at row {idx}: {e}")
+            logger.error(f"Error parsing video_name at row {idx}: {type(e).__name__}")
         except Exception as e:
             error_count += 1
             logger.error(f"Unexpected error at row {idx}: {e}")
@@ -155,8 +156,14 @@ def save_results(df_updated, output_path):
             logger.error(f"Error saving as CSV: {csv_error}")
             raise
 
-def anonymize_with_tracking(df_original, mapping_filepath='reports/anonymization_mapping_post_pci.json'):
-    """Anonymize dataset by hashing sensitive values while creating detailed tracking mapping."""
+def anonymize_with_tracking(df_original, mapping_filepath='reports/anonymization_mapping_post_pci.json',
+                            linkage_filepath=None):
+    """Anonymize dataset by hashing sensitive values while creating detailed tracking mapping.
+
+    ``mapping_filepath`` receives a summary without source identifiers. The
+    token-to-identifier linkage is only written when ``linkage_filepath`` is
+    given, and it must lie outside the directory of ``mapping_filepath``.
+    """
     
     logger.info("Starting anonymization process...")
     logger.info(f"Original dataset shape: {df_original.shape}")
@@ -211,19 +218,17 @@ def anonymize_with_tracking(df_original, mapping_filepath='reports/anonymization
                 'reason': 'high_priority_identifier'
             })
             
-            # Store original data type and sample values
+            # Store original data type
             anonymization_log['column_anonymization_details'][col] = {
                 'action': 'anonymized',
                 'reason': 'high_priority_identifier',
                 'original_data_type': str(df_original[col].dtype),
                 'original_unique_values': df_original[col].nunique(),
-                'original_sample_values': df_original[col].dropna().head(3).tolist(),
                 'value_mappings': {}
             }
             
             logger.info(f"  - Original data type: {df_original[col].dtype}")
             logger.info(f"  - Unique values: {df_original[col].nunique()}")
-            logger.info(f"  - Sample values: {df_original[col].dropna().head(3).tolist()}")
             
             # Create value mappings for this column
             unique_values = df_original[col].dropna().unique()
@@ -302,9 +307,14 @@ def anonymize_with_tracking(df_original, mapping_filepath='reports/anonymization
     else:
         logger.info("No Patient_ID column found, skipping patient mappings")
     
-    # Save detailed mapping
-    logger.info(f"Saving anonymization mapping to: {mapping_filepath}")
-    save_mapping(anonymization_log, mapping_filepath)
+    logger.info(f"Saving anonymization summary to: {mapping_filepath}")
+    save_mapping(build_anonymization_summary(anonymization_log), mapping_filepath)
+    
+    if linkage_filepath is not None:
+        logger.info(f"Saving owner-only linkage to: {linkage_filepath}")
+        save_linkage(anonymization_log, linkage_filepath, release_dir=Path(mapping_filepath).parent)
+    else:
+        logger.info("No linkage_filepath given; the token-to-identifier linkage was not saved")
     
     # Log anonymization summary
     logger.info(f"Anonymization Summary:")
@@ -390,7 +400,7 @@ def check_data_types(df, stage_name="dataset"):
     
     return mixed_type_columns
 
-def recover_original_value(anonymized_value, column_name, mapping_filepath='reports/anonymization_mapping_post_pci.json'):
+def recover_original_value(anonymized_value, column_name, mapping_filepath='anonymization_linkage/linkage_post_pci.json'):
     """Recover original value for a specific anonymized value."""
     
     with open(mapping_filepath, 'r') as f:
@@ -403,7 +413,7 @@ def recover_original_value(anonymized_value, column_name, mapping_filepath='repo
     
     return None
 
-def recover_original_info(anonymized_study_id, mapping_filepath='reports/anonymization_mapping_post_pci.json'):
+def recover_original_info(anonymized_study_id, mapping_filepath='anonymization_linkage/linkage_post_pci.json'):
     """Recover original information for a specific study ID with detailed column info."""
     
     with open(mapping_filepath, 'r') as f:
@@ -479,11 +489,101 @@ def verify_anonymization_integrity(df_original, df_anonymized, mapping):
     
     return len(missing_columns) == 0 and len(missing_studies) == 0
 
+def build_anonymization_summary(anonymization_log):
+    """Return the parts of the tracking log that carry no source identifiers."""
+    return {
+        'created_date': anonymization_log['created_date'],
+        'total_records': anonymization_log['total_records'],
+        'total_columns_original': anonymization_log['total_columns_original'],
+        'columns_anonymized': anonymization_log['columns_anonymized'],
+        'columns_kept': anonymization_log['columns_kept'],
+        'column_anonymization_details': {
+            col: {key: value for key, value in details.items() if key != 'value_mappings'}
+            for col, details in anonymization_log['column_anonymization_details'].items()
+        },
+        'study_mappings_count': len(anonymization_log['study_mappings']),
+        'patient_mappings_count': len(anonymization_log['patient_mappings']),
+        'value_mappings_count': len(anonymization_log['value_mappings']),
+    }
+
 def save_mapping(mapping, filepath):
-    """Save the mapping to a secure location."""
+    """Save the anonymization summary."""
     with open(filepath, 'w') as f:
         json.dump(mapping, f, indent=2, default=str)
     print(f"Mapping saved to: {filepath}")
+
+def _same_file(a, b):
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+def _dir_is_within(dir_fd, ancestor_fd):
+    """Walk up from the open directory ``dir_fd`` looking for ``ancestor_fd``."""
+    ancestor = os.fstat(ancestor_fd)
+    current = os.dup(dir_fd)
+    try:
+        while True:
+            current_stat = os.fstat(current)
+            if _same_file(current_stat, ancestor):
+                return True
+            parent = os.open('..', os.O_RDONLY | os.O_DIRECTORY, dir_fd=current)
+            os.close(current)
+            current = parent
+            if _same_file(os.fstat(current), current_stat):
+                return False
+    finally:
+        os.close(current)
+
+def _open_linkage_dir(directory, release_dir):
+    """Open ``directory`` after checking it is outside ``release_dir``.
+
+    The check runs on the nearest existing ancestor; missing parts are then
+    created owner-only beneath that already-checked directory.
+    """
+    existing = Path(os.path.abspath(directory))
+    missing = []
+    while not existing.exists():
+        missing.append(existing.name)
+        existing = existing.parent
+    
+    dir_fd = os.open(existing, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        release_fd = os.open(release_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if _dir_is_within(dir_fd, release_fd):
+                raise ValueError(f"Linkage file must be kept outside the release directory {release_dir}")
+        finally:
+            os.close(release_fd)
+        
+        for name in reversed(missing):
+            os.mkdir(name, 0o700, dir_fd=dir_fd)
+            child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = child_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd
+
+def save_linkage(mapping, filepath, release_dir):
+    """Write the token-to-identifier linkage readable by its owner only.
+
+    The file is refused inside ``release_dir`` so that sharing the released
+    directory never ships the linkage with it.
+    """
+    path = Path(filepath)
+    dir_fd = _open_linkage_dir(path.parent, release_dir)
+    try:
+        tmp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump(mapping, f, indent=2, default=str)
+            os.replace(tmp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+            raise
+    finally:
+        os.close(dir_fd)
+    print(f"Linkage saved to: {filepath}")
 
 def get_anonymization_report(mapping_filepath='reports/anonymization_mapping_post_pci.json'):
     """Generate a detailed anonymization report."""
@@ -507,9 +607,9 @@ def get_anonymization_report(mapping_filepath='reports/anonymization_mapping_pos
     if len(mapping['columns_kept']) > 10:
         print(f"  ... and {len(mapping['columns_kept']) - 10} more")
     
-    print(f"\nStudy Mappings: {len(mapping['study_mappings'])}")
-    print(f"Patient Mappings: {len(mapping['patient_mappings'])}")
-    print(f"Value Mappings: {len(mapping['value_mappings'])}")
+    print(f"\nStudy Mappings: {mapping['study_mappings_count']}")
+    print(f"Patient Mappings: {mapping['patient_mappings_count']}")
+    print(f"Value Mappings: {mapping['value_mappings_count']}")
 
 def main():
     """Main function to orchestrate the data processing."""
@@ -536,7 +636,8 @@ def main():
         # Anonymize with detailed tracking
         df_anonymized, anonymization_log = anonymize_with_tracking(
             df_ground_truth_updated, 
-            mapping_filepath='reports/anonymization_mapping_post_pci.json'
+            mapping_filepath='reports/anonymization_mapping_post_pci.json',
+            linkage_filepath='anonymization_linkage/linkage_post_pci.json'
         )
         
         # Check data types after anonymization

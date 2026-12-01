@@ -110,9 +110,13 @@ thresholds, not 0.5. Definitions, thresholds and the sensitivity and specificity
 4. **Install yq required to run scripts/run_sweep.sh**:
 
    ```bash
-   wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/bin/yq && \
-   chmod +x /usr/bin/yq
+   wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -O yq_linux_amd64 && \
+   echo "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  yq_linux_amd64" | sha256sum -c - && \
+   install -m 0755 yq_linux_amd64 /usr/bin/yq && \
+   rm yq_linux_amd64
    ```
+
+   The version and SHA-256 are pinned to match the `dockerfile`; do not install from the `releases/latest` URL.
 
 5. **Log into Weights & Biases required for sweep**:
 

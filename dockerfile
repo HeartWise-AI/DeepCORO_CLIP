@@ -20,8 +20,17 @@ RUN wget https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd6
     install -m 0755 yq_linux_amd64 /usr/bin/yq && \
     rm yq_linux_amd64
 
-RUN git clone https://github.com/HeartWise-AI/Orion.git /opt/Orion
-RUN git clone https://github.com/HeartWise-AI/HeartWise_StatPlots.git /opt/HeartWise_StatPlots
+# Orion and HeartWise_StatPlots run inside the inference pipeline, so they are
+# installed from reviewed commits, never from the default branch. Bump these
+# full commit hashes (and rebuild) to take upstream changes.
+ARG ORION_COMMIT=08cbe82695f7c0baff7adc0c3fe6b4da2b43fee3
+ARG HEARTWISE_STATPLOTS_COMMIT=aba58379f29d54227bb919135eb09b2db874ceb4
+RUN git clone --no-checkout https://github.com/HeartWise-AI/Orion.git /opt/Orion && \
+    git -C /opt/Orion checkout --detach "${ORION_COMMIT}" && \
+    test "$(git -C /opt/Orion rev-parse HEAD)" = "${ORION_COMMIT}"
+RUN git clone --no-checkout https://github.com/HeartWise-AI/HeartWise_StatPlots.git /opt/HeartWise_StatPlots && \
+    git -C /opt/HeartWise_StatPlots checkout --detach "${HEARTWISE_STATPLOTS_COMMIT}" && \
+    test "$(git -C /opt/HeartWise_StatPlots rev-parse HEAD)" = "${HEARTWISE_STATPLOTS_COMMIT}"
 
 COPY uv.lock .
 COPY pyproject.toml .
@@ -61,5 +70,13 @@ RUN --mount=type=secret,id=api_key,target=/workspace/api_key.json \
     python utils/download_vasovision.py
 RUN --mount=type=secret,id=api_key,target=/workspace/utils/api_key.json \
     cd utils && python download_pretrained_weights.py --models "${DEEPCORO_MODELS}"
+
+# Code, the venv and weights stay root-owned and read-only for the runtime user;
+# it only gets the directories the pipeline writes to.
+ARG APP_UID=10001
+RUN useradd --create-home --non-unique --uid "${APP_UID}" deepcoro && \
+    chown deepcoro:deepcoro /workspace && \
+    install -d -o deepcoro -g deepcoro /workspace/results /workspace/tmp /app/tmp
+USER deepcoro
 
 CMD ["/bin/bash"]

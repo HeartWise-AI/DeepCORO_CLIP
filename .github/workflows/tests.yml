@@ -20,7 +20,13 @@ jobs:
       uses: actions/setup-python@v4
       with:
         python-version: ${{ matrix.python-version }}
-        
+
+    - name: Reject committed notebook outputs
+      # The repo is public: saved outputs can expose patient identifiers or angiogram frames.
+      run: |
+        python -m pip install nbstripout==0.9.2
+        git ls-files -z '*.ipynb' | xargs -0 -r nbstripout --verify
+
     - name: Install FFmpeg
       run: |
         sudo apt-get update

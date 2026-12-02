@@ -23,6 +23,21 @@ def dicom_output_path(input_path: str, output_path: str) -> str:
     return str(Path(output_path) / f"{Path(input_path).stem}_{digest[:32]}.avi")
 
 
+def invert_monochrome1(video: np.ndarray, ds: pydicom.Dataset) -> np.ndarray:
+    """
+    MONOCHROME1 stores its minimum as white; map it onto the MONOCHROME2
+    polarity the writer assumes, over the full stored range so every frame
+    shares one mapping.
+    """
+    bits_stored: int = int(ds.BitsStored)
+    if int(ds.PixelRepresentation) == 1:
+        low: int = -(1 << (bits_stored - 1))
+        high: int = (1 << (bits_stored - 1)) - 1
+    else:
+        low, high = 0, (1 << bits_stored) - 1
+    return ((low + high) - np.clip(video, low, high)).astype(video.dtype)
+
+
 def process_dicom_video(
     input_path: str,
     output_path: str
@@ -74,6 +89,9 @@ def process_dicom_video(
     except Exception:
         print(f"Error in reading {input_path}")
         return None, series_times, "error"
+
+    if photometrics == 'MONOCHROME1':
+        video = invert_monochrome1(video, ds)
 
     # A file already at output_path_str may not come from this source, so it is
     # never reused: write privately, then rename over it.

@@ -58,6 +58,15 @@ REGRESSION_COLUMNS = [
 STENOSIS_BINARY_CUTOFF_PERCENT = 70
 LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT = 50
 
+# Published label definition: moderate or severe calcification is positive,
+# none or mild is negative
+CALCIFICATION_GRADE_LABELS = {
+    'none': 0.0,
+    'mild': 0.0,
+    'moderate': 1.0,
+    'severe': 1.0,
+}
+
 BINARY_COLUMNS = [
     'prox_rca_calcif_binary',
     'mid_rca_calcif_binary', 

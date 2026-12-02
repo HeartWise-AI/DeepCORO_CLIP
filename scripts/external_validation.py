@@ -14,10 +14,13 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import Optional
 
-from utils.dicoms import process_dicom_video
+from utils.dicoms import dicom_output_path, dicom_source_key, process_dicom_video
 from utils.external_validation_constants import (
     MODEL_MAPPING,
-    BINARY_COLUMNS
+    BINARY_COLUMNS,
+    STENOSIS_BINARY_CUTOFF_PERCENT,
+    LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT,
+    CALCIFICATION_GRADE_LABELS,
 )
 from utils.orion_runtime_patches import apply_orion_runtime_patches
 
@@ -267,6 +270,12 @@ def prepare_runtime_deepcoro_config(
     config["use_wandb"] = False
     config["inference_model_path"] = resolve_deepcoro_inference_model_path(config)
 
+    if config.get("multi_video") and config.get("groupby_column") != "StudyInstanceUID":
+        raise ValueError(
+            f"{base_config_path} groups videos by {config.get('groupby_column')!r}; "
+            "external validation only groups by the DICOM-verified StudyInstanceUID"
+        )
+
     runtime_config_path = PROJECT_ROOT / "tmp" / f"{base_config_path.stem}.runtime.yaml"
     runtime_config_path.parent.mkdir(parents=True, exist_ok=True)
     with runtime_config_path.open("w") as runtime_config_file:
@@ -465,6 +474,42 @@ def _parse_stenosis_value(value) -> Optional[float]:
     return max(values)
 
 
+def _parse_calcification_label(value) -> float:
+    if pd.isna(value):
+        return np.nan
+
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return float(value)
+
+    text = str(value).strip().lower()
+    if text in CALCIFICATION_GRADE_LABELS:
+        return CALCIFICATION_GRADE_LABELS[text]
+
+    return float(pd.to_numeric(text, errors='coerce'))
+
+
+def derive_stenosis_binary(percent: pd.Series, column: str) -> pd.Series:
+    """Binary stenosis label from a parsed percent column; missing percents stay NaN."""
+    cutoff = (
+        LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT
+        if column == 'left_main_stenosis'
+        else STENOSIS_BINARY_CUTOFF_PERCENT
+    )
+    return percent.ge(cutoff).astype(float).where(percent.notna())
+
+
+def parse_supplied_binary_label(labels: pd.Series, column: str) -> pd.Series:
+    """Supplied 0/1 labels as float; anything else becomes NaN."""
+    parsed = pd.to_numeric(labels, errors='coerce').astype(float)
+    parsed = parsed.where(parsed.isin([0.0, 1.0]))
+    invalid = int(labels.notna().sum()) - int(parsed.notna().sum())
+    if invalid > 0:
+        logger.warning(
+            f"Column {column}: {invalid} supplied values are not 0/1 and will be derived from the stenosis percent"
+        )
+    return parsed
+
+
 def validate_input_dataframe(df: pd.DataFrame) -> None:
     required_columns = {"DICOMPath"}
     missing_columns = sorted(required_columns - set(df.columns))
@@ -496,7 +541,9 @@ def validate_input_dataframe(df: pd.DataFrame) -> None:
 
 
 def validate_converted_dataframe(df: pd.DataFrame) -> None:
-    required_columns = ["FileName", "Split", "SeriesTimes", "StudyInstanceUID", "DICOMPath"]
+    required_columns = [
+        "FileName", "Split", "SeriesDateTime", "StudyInstanceUID", "DicomStudyInstanceUID", "DICOMPath"
+    ]
     missing_columns = [column for column in required_columns if column not in df.columns]
     if missing_columns:
         raise ValueError(f"Converted dataframe missing required columns: {missing_columns}")
@@ -514,6 +561,28 @@ def validate_converted_dataframe(df: pd.DataFrame) -> None:
         raise FileNotFoundError(
             f"{len(missing_avi)} converted AVI paths do not exist. Examples: {sample}"
         )
+
+
+def keep_rows_matching_dicom_study(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Drop rows whose study id differs from the StudyInstanceUID stored in their DICOM,
+    so a row can only be grouped and scored with the study its file belongs to.
+    """
+    claimed_study = df["StudyInstanceUID"].astype(str).str.strip()
+    matches = claimed_study.eq(df["DicomStudyInstanceUID"].astype(str))
+    if not matches.all():
+        sample = df.loc[~matches, "DICOMPath"].head(5).tolist()
+        logger.warning(
+            "Discarding %d rows whose study id does not match the DICOM StudyInstanceUID. Examples: %s",
+            int((~matches).sum()),
+            sample,
+        )
+
+    df = df[matches].copy()
+    if df.empty:
+        raise RuntimeError("No rows remain after matching study ids to DICOM StudyInstanceUID")
+    df["StudyInstanceUID"] = df["DicomStudyInstanceUID"]
+    return df.reset_index(drop=True)
 
 
 def validate_vaso_merge(df: pd.DataFrame) -> None:
@@ -549,15 +618,19 @@ def preprocess_dataset(
         pd.DataFrame: The preprocessed dataframe.
     """
     # Process binary columns
+    unrecognized_calcification: dict[str, pd.Series] = {}
     for column in binary_columns:
         if column in df.columns:
             if column.endswith('_calcif_binary'):
-                # For calcification columns: replace "none" with 0, others with 1
-                # If already numeric, keep as-is (0/1/NaN); otherwise map from strings
-                if df[column].dropna().apply(lambda x: isinstance(x, (int, float, np.integer, np.floating))).all():
-                    df[column] = pd.to_numeric(df[column], errors='coerce')
-                else:
-                    df[column] = df[column].map({'none': 0, 'mild': 1, 'moderate': 1, 'severe': 1})
+                labels = df[column].apply(_parse_calcification_label)
+                supplied = df[column].notna() & df[column].astype(str).str.strip().ne('')
+                unrecognized = supplied & labels.isna()
+                if unrecognized.any():
+                    logger.warning(
+                        f"Column {column}: {int(unrecognized.sum())} unrecognized calcification grades will be left missing"
+                    )
+                    unrecognized_calcification[column] = unrecognized
+                df[column] = labels
             elif column.endswith('_cto') or column.endswith('_thrombus'):
                 # For CTO and thrombus columns: replace False with 0, True with 1
                 df[column] = df[column].map({False: 0, True: 1})
@@ -573,13 +646,22 @@ def preprocess_dataset(
             logger.warning(
                 f"Column {column}: failed to parse {failed_to_parse} non-null stenosis values to numeric"
             )
-        df[f'{column}_binary'] = df[column].gt(70).astype("Int64").where(df[column].notna())
+        binary_column = f'{column}_binary'
+        derived = derive_stenosis_binary(df[column], column)
+        if binary_column in df.columns:
+            supplied = parse_supplied_binary_label(df[binary_column], binary_column)
+            df[binary_column] = supplied.where(supplied.notna(), derived)
+        else:
+            df[binary_column] = derived
 
     # Rename columns EXAM_ID and StudyInstanceUID
     rename_map = {'ss_patient_id': 'Patient_ID'}
     if 'StudyInstanceUID' not in df.columns:
         rename_map['ss_event_cath_id'] = 'StudyInstanceUID'
     df.rename(columns=rename_map, inplace=True)
+
+    for column, unrecognized in unrecognized_calcification.items():
+        df.loc[unrecognized, column] = np.nan
 
     if deepcoro_targets_required():
         validate_deepcoro_targets(df, get_deepcoro_target_labels())
@@ -609,7 +691,8 @@ def process_single_dicom(args_tuple):
     Wrapper for process_dicom_video for multiprocessing.
 
     Returns:
-        (dicom_filepath, avi_filepath, series_times, success, reason)
+        (dicom_filepath, avi_filepath, identity, success, reason)
+        identity: (study_uid, series_datetime) read from the converted DICOM
         reason: "video" | "image" | "error"
     """
     import logging
@@ -617,12 +700,12 @@ def process_single_dicom(args_tuple):
 
     dicom_filepath, output_path = args_tuple
     try:
-        avi_filepath, series_times, reason = process_dicom_video(
+        avi_filepath, identity, reason = process_dicom_video(
             input_path=dicom_filepath,
             output_path=output_path
         )
         success = avi_filepath is not None
-        return dicom_filepath, avi_filepath, series_times, success, reason
+        return dicom_filepath, avi_filepath, identity, success, reason
     except Exception as e:
         logger.warning(f"Failed to convert {dicom_filepath}: {e}")
         return dicom_filepath, None, None, False, "error"
@@ -673,7 +756,7 @@ def assign_procedure_status(df: pd.DataFrame) -> pd.DataFrame:
     df_copy["is_pci"] = df_copy["stent_presence"].eq(1)
 
     # cumulative "has PCI already been seen *earlier* in this study AND artery?"
-    group_cols = ["StudyInstanceUID"]
+    group_cols = ["StudyInstanceUID", "main_structure"]
     df_copy["pci_seen_before"] = (
         df_copy
         .groupby(group_cols, sort=False)["is_pci"]
@@ -714,7 +797,7 @@ def main(args: dict):
         results_dir.mkdir(parents=True, exist_ok=True)
         
         # Preprocess dataset
-        df = pd.read_csv(args['data_path'])
+        df = pd.read_csv(args['data_path'], dtype={'ss_event_cath_id': str, 'StudyInstanceUID': str})
         validate_input_dataframe(df)
         df_preprocessed = preprocess_dataset(df)
         print(df_preprocessed.columns.tolist())
@@ -739,10 +822,22 @@ def main(args: dict):
             count_error = 0
             rows_to_discard: list[int] = []
             filepath_mapping: dict[str, str] = {}
-            series_times_mapping: dict[str, str] = {}
+            dicom_study_uid_mapping: dict[str, str] = {}
+            series_datetime_mapping: dict[str, str] = {}
 
-            process_args = [(dicom_filepath, str(tmp_dir)) for dicom_filepath in dicom_filepaths]
-            num_workers = min(mp.cpu_count(), len(dicom_filepaths), 8)
+            output_sources: dict[str, str] = {}
+            for dicom_filepath in dicom_filepaths:
+                avi_filepath = dicom_output_path(dicom_filepath, str(tmp_dir))
+                source = dicom_source_key(dicom_filepath)
+                if output_sources.setdefault(avi_filepath, source) != source:
+                    raise ValueError(
+                        f"DICOM files {output_sources[avi_filepath]} and {source} map to the same AVI {avi_filepath}"
+                    )
+
+            # Convert each distinct DICOMPath once
+            unique_dicom_filepaths = list(dict.fromkeys(dicom_filepaths))
+            process_args = [(dicom_filepath, str(tmp_dir)) for dicom_filepath in unique_dicom_filepaths]
+            num_workers = min(mp.cpu_count(), len(process_args), 8)
             logger.info(f"Using {num_workers} workers for parallel processing")
 
             with mp.Pool(processes=num_workers) as pool:
@@ -752,7 +847,7 @@ def main(args: dict):
                     desc="Converting DICOM to AVI"
                 ))
 
-            for dicom_filepath, avi_filepath, series_times, success, reason in results:
+            for dicom_filepath, avi_filepath, identity, success, reason in results:
                 if reason == "video":
                     count_video += 1
                 elif reason == "image":
@@ -762,7 +857,7 @@ def main(args: dict):
                 if success and avi_filepath:
                     filepath_mapping[dicom_filepath] = avi_filepath
                     converted_count += 1
-                    series_times_mapping[dicom_filepath] = series_times
+                    dicom_study_uid_mapping[dicom_filepath], series_datetime_mapping[dicom_filepath] = identity
                 else:
                     mask = df_preprocessed['DICOMPath'] == dicom_filepath
                     rows_to_discard.extend(df_preprocessed[mask].index.tolist())
@@ -780,11 +875,13 @@ def main(args: dict):
                 raise RuntimeError("All DICOM to AVI conversions failed")
             df_preprocessed['Split'] = 'inference' # Required to run Orion and VasoVision inference
             df_preprocessed['FileName'] = df_preprocessed['DICOMPath'].map(filepath_mapping)
-            df_preprocessed['SeriesTimes'] = df_preprocessed['DICOMPath'].map(series_times_mapping)
+            df_preprocessed['DicomStudyInstanceUID'] = df_preprocessed['DICOMPath'].map(dicom_study_uid_mapping)
+            df_preprocessed['SeriesDateTime'] = df_preprocessed['DICOMPath'].map(series_datetime_mapping)
             df_preprocessed.drop(rows_to_discard, inplace=True)
             df_preprocessed.reset_index(drop=True, inplace=True)
             logger.info(f"Discarded {len(rows_to_discard)} rows - new dataframe length: {len(df_preprocessed)}")
             validate_converted_dataframe(df_preprocessed)
+            df_preprocessed = keep_rows_matching_dicom_study(df_preprocessed)
 
             # Save new input dataframe
             logger.info(f"Saving preprocessed dataframe to {tmp_dir / 'df_preprocessed.csv'}")
@@ -793,8 +890,13 @@ def main(args: dict):
             mirror_to_workspace_tmp(preprocessed_csv)
             
         else:
-            df_preprocessed = pd.read_csv(tmp_dir / "df_preprocessed.csv", sep='α')
+            df_preprocessed = pd.read_csv(
+                tmp_dir / "df_preprocessed.csv",
+                sep='α',
+                dtype={'StudyInstanceUID': str, 'DicomStudyInstanceUID': str},
+            )
             validate_converted_dataframe(df_preprocessed)
+            df_preprocessed = keep_rows_matching_dicom_study(df_preprocessed)
 
         args['data_path'] = tmp_dir / "df_preprocessed.csv"
 
@@ -847,7 +949,7 @@ def main(args: dict):
             print(df_preprocessed.columns.tolist())
             
             # Get procedure status
-            df_preprocessed = df_preprocessed.sort_values(['StudyInstanceUID', 'SeriesTimes']) # Sort by study instance uid and series times first
+            df_preprocessed = df_preprocessed.sort_values(['StudyInstanceUID', 'SeriesDateTime'], kind='stable') # Sort by study instance uid and series date-time first
 
             # Keep rows only if main_structure is right or left dominant
             df_preprocessed = df_preprocessed[
@@ -871,8 +973,7 @@ def main(args: dict):
             if df_preprocessed.empty:
                 raise RuntimeError("No rows remain after VasoVision filtering and diagnostic-status selection")
 
-            # Keep only the coronary systems this model reads (after status assignment, so a PCI
-            # in either artery still marks later videos of the other artery as post-PCI)
+            # Keep only the coronary systems this model reads
             main_structures = get_deepcoro_main_structures()
             structure_ids = [
                 vaso_vision_orion_config['labels_map']['main_structure'][name] for name in main_structures

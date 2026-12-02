@@ -1,9 +1,18 @@
-import cv2
-import matplotlib.pyplot as plt
+import argparse
 import os
 
+import cv2
+import matplotlib.pyplot as plt
+
+parser = argparse.ArgumentParser(description="Save the middle frame of an angiography video as PNG.")
+parser.add_argument("video_path", help="Path to the video file (.avi / .mp4)")
+parser.add_argument(
+    "--output-dir", default="output_frames", help="Directory for middle_frame.png (default: output_frames)"
+)
+args = parser.parse_args()
+
 # Video file path
-video_path = "/media/data1/ravram/MHI_CATH_DICOM_VIDEOS/2019/2.16.124.113611.1.118.1.1.5319172_1.3.46.670589.28.265405998058.20191018144415744231.2.2.dcm.avi"
+video_path = args.video_path
 
 # Check if file exists
 if not os.path.exists(video_path):
@@ -39,7 +48,7 @@ if not ret:
 frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
 # Create output directory if it doesn't exist
-output_dir = "/volume/DeepCORO_CLIP/output_frames"
+output_dir = args.output_dir
 os.makedirs(output_dir, exist_ok=True)
 
 # Save the frame

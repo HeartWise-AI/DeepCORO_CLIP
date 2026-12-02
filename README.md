@@ -97,9 +97,11 @@ thresholds, not 0.5. Definitions, thresholds and the sensitivity and specificity
 2. **Set up Virtual Environment**:
 
    ```bash
-   pip install uv
-   uv sync
+   pip install --require-hashes -r requirements-uv.txt
+   uv sync --locked
    ```
+
+   `requirements-uv.txt` pins uv by version and wheel hashes (shared with the `dockerfile`); bump both together.
 
 3. **Activate Virtual Environment**:
 
@@ -360,7 +362,9 @@ Each config's `vasovision_main_structures` key sets which coronary systems reach
 
 The API key is only used during the build and is **not** persisted in the final image.
 
-Orion and HeartWise_StatPlots are installed from the full commit hashes in the `ORION_COMMIT` and `HEARTWISE_STATPLOTS_COMMIT` build arguments of the `dockerfile`; the build fails if the checkout does not match. Update those pins (after reviewing the upstream changes) and rebuild to pick up new versions.
+Orion and HeartWise_StatPlots are checked out at the full commit hashes in the `ORION_COMMIT` and `HEARTWISE_STATPLOTS_COMMIT` build arguments of the `dockerfile` and used from `PYTHONPATH`; the build fails if the checkout does not match. Update those pins (after reviewing the upstream changes) and rebuild to pick up new versions. Their Python dependencies are not resolved at build time: they are locked in `uv.lock` under the `inference` dependency group, so a new dependency of either project must be added there (`uv add --group inference ...`).
+
+Every Python package in the image is installed from a pinned version with a recorded hash (`requirements-uv.txt` for uv, `uv.lock` for everything else), and the build fails if a download does not match.
 
 The image runs as the non-root user `deepcoro` (UID `10001` by default). Add `--build-arg APP_UID=$(id -u)` to the build command to use your host UID, so the container can write to the folders you mount.
 

@@ -34,9 +34,8 @@ jobs:
         
     - name: Setup Python environment and install dependencies
       run: |
-        python -m pip install --upgrade pip
-        pip install uv
-        uv sync
+        pip install --require-hashes -r requirements-uv.txt
+        uv sync --locked --no-install-project --group inference
         . .venv/bin/activate
         
     - name: Run tests

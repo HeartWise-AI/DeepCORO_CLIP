@@ -270,7 +270,7 @@ def _extract_study_uid(video_path: str) -> str:
     Extract StudyInstanceUID from video path.
 
     Video paths typically look like:
-    .../1.2.392.200036.9116.1467.20170720125102258.4.2_1.2.392...dcm.avi
+    .../<StudyInstanceUID>_<SeriesInstanceUID>.dcm.avi
 
     The StudyInstanceUID is the part before the underscore.
     """

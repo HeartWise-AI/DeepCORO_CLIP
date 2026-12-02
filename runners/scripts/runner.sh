@@ -86,7 +86,7 @@ fi
 if ! command -v yq &> /dev/null
 then
     echo -e "${RED}Error: yq is not installed. Please install yq to proceed.${NC}"
-    echo -e "${YELLOW}Installation instructions: https://github.com/mikefarah/yq/#install${NC}"
+    echo -e "${YELLOW}Install the pinned, checksum-verified yq described in README.md (Install yq)${NC}"
     exit 1
 fi
 

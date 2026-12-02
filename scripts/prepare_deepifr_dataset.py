@@ -15,6 +15,7 @@ SOURCE_CSV = "/media/data1/datasets/DeepCoro_CLIP/CTO_THROMBUS_STENOSIS_70_CALCI
 VIEW_PARQUET = "/media/data1/datasets/DeepCoro/2b_CathReport_HEMO_MHI_MERGED_2017-2024_VIDEO_LEVEL_with_status_and_split.parquet"
 OUTPUT_CSV = "/volume/DeepCORO_CLIP/data/deepifr_training_100studies.csv"
 SEP = "α"
+PATIENT_COL = "patient_id_anon"
 IFR_THRESHOLD = 0.89
 TRAIN_LIMIT = 100
 SEED = 42
@@ -72,32 +73,50 @@ def main():
             print(f"    {vessel}: {n_valid} studies ({n_abnormal} abnormal, {n_valid - n_abnormal} normal)")
 
     # Create fresh patient-level splits (80/10/10)
-    rng = np.random.RandomState(SEED)
-    study_ids = df_ifr["StudyInstanceUID"].unique().copy()
-    rng.shuffle(study_ids)
+    if PATIENT_COL not in df_ifr.columns:
+        raise ValueError(f"Source CSV has no '{PATIENT_COL}' column; cannot split by patient")
+    if df_ifr[PATIENT_COL].isna().any():
+        raise ValueError(f"Rows without '{PATIENT_COL}'; cannot split by patient")
+    patients_per_study = df_ifr.groupby("StudyInstanceUID")[PATIENT_COL].nunique()
+    if (patients_per_study > 1).any():
+        raise ValueError(
+            f"{(patients_per_study > 1).sum()} studies map to more than one '{PATIENT_COL}'"
+        )
+    studies_per_patient = df_ifr.groupby(PATIENT_COL)["StudyInstanceUID"].nunique()
 
-    n = len(study_ids)
+    rng = np.random.RandomState(SEED)
+    patient_ids = np.array(df_ifr[PATIENT_COL].unique(), dtype=object)
+    rng.shuffle(patient_ids)
+
+    n = len(patient_ids)
     n_val = int(n * 0.10)
     n_test = int(n * 0.10)
 
-    val_studies = set(study_ids[:n_val])
-    test_studies = set(study_ids[n_val:n_val + n_test])
-    train_studies_all = list(study_ids[n_val + n_test:])
+    val_patients = set(patient_ids[:n_val])
+    test_patients = set(patient_ids[n_val:n_val + n_test])
+    train_patients_all = list(patient_ids[n_val + n_test:])
 
-    # Cap train to TRAIN_LIMIT studies, move excess to test
-    if len(train_studies_all) > TRAIN_LIMIT:
-        rng.shuffle(train_studies_all)
-        excess = train_studies_all[TRAIN_LIMIT:]
-        train_studies_all = train_studies_all[:TRAIN_LIMIT]
-        test_studies.update(excess)
-        print(f"\n  Capped train from {n - n_val - n_test} to {TRAIN_LIMIT} studies ({len(excess)} moved to test)")
+    # Cap train to TRAIN_LIMIT studies by keeping whole patients, move excess patients to test
+    n_train_studies = studies_per_patient.loc[train_patients_all].sum()
+    if n_train_studies > TRAIN_LIMIT:
+        rng.shuffle(train_patients_all)
+        cum_studies = studies_per_patient.loc[train_patients_all].cumsum().to_numpy()
+        n_keep = int(np.searchsorted(cum_studies, TRAIN_LIMIT, side="right"))
+        excess = train_patients_all[n_keep:]
+        train_patients_all = train_patients_all[:n_keep]
+        test_patients.update(excess)
+        print(
+            f"\n  Capped train from {n_train_studies} to "
+            f"{studies_per_patient.loc[train_patients_all].sum()} studies "
+            f"({len(excess)} patients moved to test)"
+        )
 
-    train_studies = set(train_studies_all)
+    train_patients = set(train_patients_all)
 
     # Assign fresh splits
     df_ifr["Split"] = "test"
-    df_ifr.loc[df_ifr["StudyInstanceUID"].isin(train_studies), "Split"] = "train"
-    df_ifr.loc[df_ifr["StudyInstanceUID"].isin(val_studies), "Split"] = "val"
+    df_ifr.loc[df_ifr[PATIENT_COL].isin(train_patients), "Split"] = "train"
+    df_ifr.loc[df_ifr[PATIENT_COL].isin(val_patients), "Split"] = "val"
 
     # Final split counts
     print("\n  Final splits:")
@@ -121,7 +140,7 @@ def main():
     print(df_ifr["view_class"].value_counts().to_string(header=False))
 
     # Keep only relevant columns: identifiers + view + binary IFR columns
-    keep_cols = ["FileName", "StudyInstanceUID", "Split", "view_class"]
+    keep_cols = ["FileName", PATIENT_COL, "StudyInstanceUID", "Split", "view_class"]
     for vessel in VESSELS:
         keep_cols.append(f"{vessel}_IFRHYPER_binary")
     keep_cols = [c for c in keep_cols if c in df_ifr.columns]

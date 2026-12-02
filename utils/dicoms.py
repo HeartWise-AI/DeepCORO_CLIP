@@ -1,5 +1,8 @@
+import os
 import cv2
+import hashlib
 import pydicom
+import tempfile
 import numpy as np
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -48,19 +51,46 @@ def read_series_identity(ds: pydicom.Dataset) -> Tuple[str, str]:
     return study_uid, acquired.isoformat(timespec='microseconds')
 
 
+def dicom_source_key(input_path: str) -> str:
+    return str(Path(input_path).resolve())
+
+
+def dicom_output_path(input_path: str, output_path: str) -> str:
+    """
+    AVI path for a DICOM, unique per source file so that DICOMs sharing a
+    basename in different folders never share an output video.
+    """
+    digest: str = hashlib.sha256(dicom_source_key(input_path).encode("utf-8")).hexdigest()
+    return str(Path(output_path) / f"{Path(input_path).stem}_{digest[:32]}.avi")
+
+
+def invert_monochrome1(video: np.ndarray, ds: pydicom.Dataset) -> np.ndarray:
+    """
+    MONOCHROME1 stores its minimum as white; map it onto the MONOCHROME2
+    polarity the writer assumes, over the full stored range so every frame
+    shares one mapping.
+    """
+    bits_stored: int = int(ds.BitsStored)
+    if int(ds.PixelRepresentation) == 1:
+        low: int = -(1 << (bits_stored - 1))
+        high: int = (1 << (bits_stored - 1)) - 1
+    else:
+        low, high = 0, (1 << bits_stored) - 1
+    return ((low + high) - np.clip(video, low, high)).astype(video.dtype)
+
+
 def process_dicom_video(
     input_path: str,
     output_path: str
 ) -> Tuple[Optional[str], Optional[Tuple[str, str]], str]:
     """
-    Converts a DICOM video to the AVI file at output_path and reads its study identity
+    Converts a DICOM video to an AVI in the output_path directory and reads its study identity
     from the same dataset.
 
     Returns:
         (avi_path, (study_uid, series_datetime), kind) with kind one of "video", "image", "error".
         "image" when the DICOM is single-frame (2D array); "error" on other failure.
     """
-    Path(output_path).unlink(missing_ok=True)
     ds: pydicom.Dataset = pydicom.dcmread(input_path)
 
     try:
@@ -69,7 +99,7 @@ def process_dicom_video(
         print(f"Warning: Could not extract study identity from {input_path}: {e}")
         return None, None, "error"
 
-    output_path_str: str = str(output_path)
+    output_path_str: str = dicom_output_path(input_path, output_path)
 
     video: np.ndarray = ds.pixel_array
 
@@ -101,13 +131,28 @@ def process_dicom_video(
         print(f"Error in reading {input_path}")
         return None, identity, "error"
 
-    fourcc: int = cv2.VideoWriter_fourcc("M", "J", "P", "G")
-    out: cv2.VideoWriter = cv2.VideoWriter(output_path_str, fourcc, fps, (frame_width, frame_height))
+    if photometrics == 'MONOCHROME1':
+        video = invert_monochrome1(video, ds)
 
-    conversion_fn: int = cv2.COLOR_GRAY2BGR if photometrics in ('MONOCHROME1', 'MONOCHROME2') else cv2.COLOR_RGB2BGR
-    for frame in ds.pixel_array:
-        frame_bgr: np.ndarray = cv2.cvtColor(frame, conversion_fn)
-        out.write(frame_bgr)
+    # A file already at output_path_str may not come from this source, so it is
+    # never reused: write privately, then rename over it.
+    fd, partial_path = tempfile.mkstemp(suffix='.avi', prefix='.partial_', dir=output_path)
+    os.close(fd)
+    try:
+        fourcc: int = cv2.VideoWriter_fourcc("M", "J", "P", "G")
+        out: cv2.VideoWriter = cv2.VideoWriter(partial_path, fourcc, fps, (frame_width, frame_height))
+        if not out.isOpened():
+            print(f"Error: Could not open video writer for {input_path}")
+            return None, identity, "error"
 
-    out.release()
+        conversion_fn: int = cv2.COLOR_GRAY2BGR if photometrics in ('MONOCHROME1', 'MONOCHROME2') else cv2.COLOR_RGB2BGR
+        for frame in video:
+            frame_bgr: np.ndarray = cv2.cvtColor(frame, conversion_fn)
+            out.write(frame_bgr)
+
+        out.release()
+        os.replace(partial_path, output_path_str)
+    finally:
+        if os.path.exists(partial_path):
+            os.remove(partial_path)
     return output_path_str, identity, "video"

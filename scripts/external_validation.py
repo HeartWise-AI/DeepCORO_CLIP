@@ -14,10 +14,13 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import Optional
 
-from utils.dicoms import process_dicom_video
+from utils.dicoms import dicom_output_path, dicom_source_key, process_dicom_video
 from utils.external_validation_constants import (
     MODEL_MAPPING,
-    BINARY_COLUMNS
+    BINARY_COLUMNS,
+    STENOSIS_BINARY_CUTOFF_PERCENT,
+    LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT,
+    CALCIFICATION_GRADE_LABELS,
 )
 from utils.orion_runtime_patches import apply_orion_runtime_patches
 
@@ -155,11 +158,17 @@ def should_skip_vasovision() -> bool:
     return value in {"1", "true", "yes", "y"}
 
 
+def is_missing_allowed_target(label: str) -> bool:
+    return label.endswith('_stenosis_binary')
+
+
 def ensure_deepcoro_target_columns(df: pd.DataFrame) -> pd.DataFrame:
     """
     Preserve the full DeepCORO target schema for validation-capable Docker runs.
     Missing columns are created and missing values are filled with 0.0 under the
     user's stated assumption that empty target cells represent negative/normal.
+    Stenosis binary labels are the exception: they stay NaN when neither the
+    label nor the stenosis percent was supplied, and are masked downstream.
     """
     if not should_fill_missing_deepcoro_targets():
         return df
@@ -170,15 +179,18 @@ def ensure_deepcoro_target_columns(df: pd.DataFrame) -> pd.DataFrame:
 
     missing_columns = [label for label in target_labels if label not in df.columns]
     for label in missing_columns:
-        df[label] = 0.0
+        df[label] = np.nan if is_missing_allowed_target(label) else 0.0
 
-    existing_target_labels = [label for label in target_labels if label in df.columns]
-    if existing_target_labels:
-        df[existing_target_labels] = df[existing_target_labels].fillna(0.0)
+    filled_target_labels = [
+        label for label in target_labels
+        if label in df.columns and not is_missing_allowed_target(label)
+    ]
+    if filled_target_labels:
+        df[filled_target_labels] = df[filled_target_labels].fillna(0.0)
 
     if missing_columns:
         logger.info(
-            "Added %d missing DeepCORO target columns with default 0.0 values. Examples: %s",
+            "Added %d missing DeepCORO target columns with default 0.0 values (NaN for stenosis binary labels). Examples: %s",
             len(missing_columns),
             missing_columns[:5],
         )
@@ -327,7 +339,10 @@ def resolve_deepcoro_run_mode(
         )
         return "inference"
 
-    null_columns = [label for label in target_labels if df[label].isna().any()]
+    null_columns = [
+        label for label in target_labels
+        if not is_missing_allowed_target(label) and df[label].isna().any()
+    ]
     if null_columns:
         logger.warning(
             "DeepCORO validation labels contain null values after filtering; switching to inference mode. "
@@ -492,6 +507,42 @@ def _parse_stenosis_value(value) -> Optional[float]:
     return max(values)
 
 
+def _parse_calcification_label(value) -> float:
+    if pd.isna(value):
+        return np.nan
+
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return float(value)
+
+    text = str(value).strip().lower()
+    if text in CALCIFICATION_GRADE_LABELS:
+        return CALCIFICATION_GRADE_LABELS[text]
+
+    return float(pd.to_numeric(text, errors='coerce'))
+
+
+def derive_stenosis_binary(percent: pd.Series, column: str) -> pd.Series:
+    """Binary stenosis label from a parsed percent column; missing percents stay NaN."""
+    cutoff = (
+        LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT
+        if column == 'left_main_stenosis'
+        else STENOSIS_BINARY_CUTOFF_PERCENT
+    )
+    return percent.ge(cutoff).astype(float).where(percent.notna())
+
+
+def parse_supplied_binary_label(labels: pd.Series, column: str) -> pd.Series:
+    """Supplied 0/1 labels as float; anything else becomes NaN."""
+    parsed = pd.to_numeric(labels, errors='coerce').astype(float)
+    parsed = parsed.where(parsed.isin([0.0, 1.0]))
+    invalid = int(labels.notna().sum()) - int(parsed.notna().sum())
+    if invalid > 0:
+        logger.warning(
+            f"Column {column}: {invalid} supplied values are not 0/1 and will be derived from the stenosis percent"
+        )
+    return parsed
+
+
 def validate_input_dataframe(df: pd.DataFrame) -> None:
     required_columns = {"DICOMPath"}
     missing_columns = sorted(required_columns - set(df.columns))
@@ -600,15 +651,19 @@ def preprocess_dataset(
         pd.DataFrame: The preprocessed dataframe.
     """
     # Process binary columns
+    unrecognized_calcification: dict[str, pd.Series] = {}
     for column in binary_columns:
         if column in df.columns:
             if column.endswith('_calcif_binary'):
-                # For calcification columns: replace "none" with 0, others with 1
-                # If already numeric, keep as-is (0/1/NaN); otherwise map from strings
-                if df[column].dropna().apply(lambda x: isinstance(x, (int, float, np.integer, np.floating))).all():
-                    df[column] = pd.to_numeric(df[column], errors='coerce')
-                else:
-                    df[column] = df[column].map({'none': 0, 'mild': 1, 'moderate': 1, 'severe': 1})
+                labels = df[column].apply(_parse_calcification_label)
+                supplied = df[column].notna() & df[column].astype(str).str.strip().ne('')
+                unrecognized = supplied & labels.isna()
+                if unrecognized.any():
+                    logger.warning(
+                        f"Column {column}: {int(unrecognized.sum())} unrecognized calcification grades will be left missing"
+                    )
+                    unrecognized_calcification[column] = unrecognized
+                df[column] = labels
             elif column.endswith('_cto') or column.endswith('_thrombus'):
                 # For CTO and thrombus columns: replace False with 0, True with 1
                 df[column] = df[column].map({False: 0, True: 1})
@@ -624,7 +679,13 @@ def preprocess_dataset(
             logger.warning(
                 f"Column {column}: failed to parse {failed_to_parse} non-null stenosis values to numeric"
             )
-        df[f'{column}_binary'] = df[column].fillna(-np.inf).gt(70).astype(int)
+        binary_column = f'{column}_binary'
+        derived = derive_stenosis_binary(df[column], column)
+        if binary_column in df.columns:
+            supplied = parse_supplied_binary_label(df[binary_column], binary_column)
+            df[binary_column] = supplied.where(supplied.notna(), derived)
+        else:
+            df[binary_column] = derived
 
     # Rename columns EXAM_ID and StudyInstanceUID
     rename_map = {'ss_patient_id': 'Patient_ID'}
@@ -633,6 +694,8 @@ def preprocess_dataset(
     df.rename(columns=rename_map, inplace=True)
 
     df = ensure_deepcoro_target_columns(df)
+    for column, unrecognized in unrecognized_calcification.items():
+        df.loc[unrecognized, column] = np.nan
 
     protected_columns = set(get_deepcoro_target_labels()) if should_fill_missing_deepcoro_targets() else set()
 
@@ -797,12 +860,18 @@ def main(args: dict):
             dicom_study_uid_mapping: dict[str, str] = {}
             series_datetime_mapping: dict[str, str] = {}
 
-            # One AVI per distinct DICOMPath, never shared with another file that has the same stem
+            output_sources: dict[str, str] = {}
+            for dicom_filepath in dicom_filepaths:
+                avi_filepath = dicom_output_path(dicom_filepath, str(tmp_dir))
+                source = dicom_source_key(dicom_filepath)
+                if output_sources.setdefault(avi_filepath, source) != source:
+                    raise ValueError(
+                        f"DICOM files {output_sources[avi_filepath]} and {source} map to the same AVI {avi_filepath}"
+                    )
+
+            # Convert each distinct DICOMPath once
             unique_dicom_filepaths = list(dict.fromkeys(dicom_filepaths))
-            process_args = [
-                (dicom_filepath, str(tmp_dir / f"{index:06d}_{Path(dicom_filepath).stem}.avi"))
-                for index, dicom_filepath in enumerate(unique_dicom_filepaths)
-            ]
+            process_args = [(dicom_filepath, str(tmp_dir)) for dicom_filepath in unique_dicom_filepaths]
             num_workers = min(mp.cpu_count(), len(process_args), 8)
             logger.info(f"Using {num_workers} workers for parallel processing")
 

@@ -20,6 +20,7 @@ from utils.external_validation_constants import (
     BINARY_COLUMNS,
     STENOSIS_BINARY_CUTOFF_PERCENT,
     LEFT_MAIN_STENOSIS_BINARY_CUTOFF_PERCENT,
+    CALCIFICATION_GRADE_LABELS,
 )
 from utils.orion_runtime_patches import apply_orion_runtime_patches
 
@@ -500,6 +501,20 @@ def _parse_stenosis_value(value) -> Optional[float]:
     return max(values)
 
 
+def _parse_calcification_label(value) -> float:
+    if pd.isna(value):
+        return np.nan
+
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return float(value)
+
+    text = str(value).strip().lower()
+    if text in CALCIFICATION_GRADE_LABELS:
+        return CALCIFICATION_GRADE_LABELS[text]
+
+    return float(pd.to_numeric(text, errors='coerce'))
+
+
 def derive_stenosis_binary(percent: pd.Series, column: str) -> pd.Series:
     """Binary stenosis label from a parsed percent column; missing percents stay NaN."""
     cutoff = (
@@ -606,15 +621,19 @@ def preprocess_dataset(
         pd.DataFrame: The preprocessed dataframe.
     """
     # Process binary columns
+    unrecognized_calcification: dict[str, pd.Series] = {}
     for column in binary_columns:
         if column in df.columns:
             if column.endswith('_calcif_binary'):
-                # For calcification columns: replace "none" with 0, others with 1
-                # If already numeric, keep as-is (0/1/NaN); otherwise map from strings
-                if df[column].dropna().apply(lambda x: isinstance(x, (int, float, np.integer, np.floating))).all():
-                    df[column] = pd.to_numeric(df[column], errors='coerce')
-                else:
-                    df[column] = df[column].map({'none': 0, 'mild': 1, 'moderate': 1, 'severe': 1})
+                labels = df[column].apply(_parse_calcification_label)
+                supplied = df[column].notna() & df[column].astype(str).str.strip().ne('')
+                unrecognized = supplied & labels.isna()
+                if unrecognized.any():
+                    logger.warning(
+                        f"Column {column}: {int(unrecognized.sum())} unrecognized calcification grades will be left missing"
+                    )
+                    unrecognized_calcification[column] = unrecognized
+                df[column] = labels
             elif column.endswith('_cto') or column.endswith('_thrombus'):
                 # For CTO and thrombus columns: replace False with 0, True with 1
                 df[column] = df[column].map({False: 0, True: 1})
@@ -645,6 +664,8 @@ def preprocess_dataset(
     df.rename(columns=rename_map, inplace=True)
 
     df = ensure_deepcoro_target_columns(df)
+    for column, unrecognized in unrecognized_calcification.items():
+        df.loc[unrecognized, column] = np.nan
 
     protected_columns = set(get_deepcoro_target_labels()) if should_fill_missing_deepcoro_targets() else set()
 

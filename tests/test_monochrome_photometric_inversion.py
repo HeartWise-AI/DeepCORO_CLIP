@@ -70,6 +70,7 @@ def _write_split_cine(path: Path, photometric: str, study_uid: str, series_time:
     dataset.HighBit = 7
     dataset.PixelRepresentation = 0
     dataset.NumberOfFrames = FRAME_COUNT
+    dataset.StudyDate = "20240101"
     dataset.SeriesTime = series_time
     dataset.PixelData = pixels.tobytes()
     path.parent.mkdir(parents=True, exist_ok=True)

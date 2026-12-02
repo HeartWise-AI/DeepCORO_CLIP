@@ -62,6 +62,7 @@ def _write_cine(path: Path, pixel: int, series_time: str, study_uid: str) -> Non
     dataset.HighBit = 7
     dataset.PixelRepresentation = 0
     dataset.NumberOfFrames = frames
+    dataset.StudyDate = "20240101"
     dataset.SeriesTime = series_time
     dataset.PixelData = pixels.tobytes()
     path.parent.mkdir(parents=True, exist_ok=True)

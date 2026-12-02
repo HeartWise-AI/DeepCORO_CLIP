@@ -34,7 +34,7 @@ RUN git clone --no-checkout https://github.com/HeartWise-AI/HeartWise_StatPlots.
 
 COPY uv.lock .
 COPY pyproject.toml .
-COPY docker_dependencies.txt .
+COPY requirements-uv.txt .
 
 COPY README.md .
 COPY config/ config/
@@ -45,22 +45,23 @@ COPY runners/ runners/
 COPY scripts/ scripts/
 COPY utils/ utils/
 
-RUN pip install uv
+# Python packages only come from hashed pins (requirements-uv.txt, uv.lock). Add new
+# ones to pyproject.toml and re-lock, not with a `pip install`/`uv pip install` step.
+RUN pip install --no-cache-dir --require-hashes -r requirements-uv.txt
 RUN uv venv --system-site-packages /opt/venv
 # uv.lock pins torch 2.14.0+cu130 / torchvision 0.29.0+cu130, matching this
 # image's CUDA 13.0 base, so no separate torch pin/reinstall is needed here
 # (previously this step reinstalled an older cu124 build over whatever uv
 # sync resolved; that override is gone now that the lockfile and base image
 # agree on CUDA 13).
-RUN uv sync --python /opt/venv/bin/python
-
-RUN uv pip install --python /opt/venv/bin/python -e /opt/HeartWise_StatPlots
-RUN uv pip install --python /opt/venv/bin/python -e /opt/Orion
-RUN uv pip install --python /opt/venv/bin/python -r docker_dependencies.txt
+# Orion and HeartWise_StatPlots run from their checkouts on PYTHONPATH; installing
+# them (or this project) would resolve dependencies and build backends unpinned.
+# Their dependencies are locked in the `inference` group.
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --locked --no-install-project --group inference
 
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
-ENV PYTHONPATH="/opt/Orion:$PYTHONPATH"
+ENV PYTHONPATH="/opt/Orion:/opt/HeartWise_StatPlots:$PYTHONPATH"
 
 # Download model weights at build time (secret is mounted only during RUN, not persisted in image)
 ARG DEEPCORO_MODELS

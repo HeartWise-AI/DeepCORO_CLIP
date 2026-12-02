@@ -58,6 +58,27 @@ dev = [
     "pre-commit>=3.3.3",
 ]
 
+[dependency-groups]
+# Runtime dependencies of the pinned Orion and HeartWise_StatPlots checkouts that the
+# inference image puts on PYTHONPATH (see dockerfile).
+inference = [
+    "pytorchvideo==0.1.5",
+    "scikit-image>=0.22.0",
+    "stam-pytorch>=0.0.4",
+    "timesformer-pytorch>=0.4.1",
+    "torchmetrics>=1.2.1",
+]
+
+[tool.uv]
+# These only ship sdists. Building them against the locked setuptools keeps an unlocked
+# build backend from being fetched from the index at install time.
+no-build-isolation-package = ["display", "ffmpeg", "fvcore", "iopath", "moviepy", "pytorchvideo"]
+
+[[tool.uv.dependency-metadata]]
+name = "pytorchvideo"
+version = "0.1.5"
+requires-dist = ["fvcore", "av", "parameterized", "iopath", "networkx"]
+
 [tool.black]
 line-length = 98
 target-version = ['py310']

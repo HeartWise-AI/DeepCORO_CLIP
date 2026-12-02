@@ -214,6 +214,9 @@ def _mismatch_report(frame: pd.DataFrame, study_column: str = "StudyInstanceUID"
 @pytest.fixture()
 def validation_tables(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEPCORO_RUN_MODE", "val")
+    # Label mapping only: these partial frames omit most targets, which validation
+    # mode now rejects (tests/test_external_validation_target_imputation.py).
+    monkeypatch.setattr(ev, "validate_deepcoro_targets", lambda df, target_labels: None)
     video_dir = tmp_path / "videos"
     video_dir.mkdir()
     source_rows = []

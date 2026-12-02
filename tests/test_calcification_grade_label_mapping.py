@@ -109,7 +109,8 @@ def _grade_rows() -> list[dict[str, str]]:
 
 def _expected_label(study: str) -> float:
     if study == "blank":
-        return 0.0
+        # Blank labels are never imputed (validation mode rejects them before scoring)
+        return float("nan")
     if study == UNRECOGNIZED_GRADE:
         return float("nan")
     return float(GRADE_TO_LABEL[study])
@@ -157,6 +158,9 @@ def _write_grade_csv(path: Path, video_dir: Path) -> None:
 @pytest.fixture()
 def validation_tables(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEPCORO_RUN_MODE", "val")
+    # Label mapping only: these partial frames omit most targets, which validation
+    # mode now rejects (tests/test_external_validation_target_imputation.py).
+    monkeypatch.setattr(ev, "validate_deepcoro_targets", lambda df, target_labels: None)
     video_dir = tmp_path / "videos"
     video_dir.mkdir()
     source_csv = tmp_path / "input.csv"
@@ -274,6 +278,9 @@ def test_unrecognized_calcification_grade_is_not_scored(validation_tables):
 
 def test_numeric_calcification_labels_are_preserved(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEPCORO_RUN_MODE", "val")
+    # Label mapping only: these partial frames omit most targets, which validation
+    # mode now rejects (tests/test_external_validation_target_imputation.py).
+    monkeypatch.setattr(ev, "validate_deepcoro_targets", lambda df, target_labels: None)
     video_dir = tmp_path / "videos"
     video_dir.mkdir()
     rows = []

@@ -354,7 +354,12 @@ def test_recorded_zero_targets_still_validate(monkeypatch, tmp_path, mode, model
     assert run_mode == "val"
     for label in labels:
         source = label.replace("_binary", "")
-        derived = label.endswith("_stenosis_binary") and source in original.columns
+        # A supplied stenosis binary label is kept as recorded; only an absent one is derived
+        derived = (
+            label.endswith("_stenosis_binary")
+            and source in original.columns
+            and label not in original.columns
+        )
         if derived:
             expected = int(float(processed[source].iloc[0]) > 70)
             assert int(processed[label].iloc[0]) == expected

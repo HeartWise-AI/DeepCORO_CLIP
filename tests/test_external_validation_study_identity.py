@@ -83,8 +83,10 @@ def _install_import_stubs():
     sys.modules["orion.utils.video_training_and_eval"] = vte
 
 
-def _load_external_validation(tmp_path):
-    os.chdir(tmp_path)
+def _load_external_validation(tmp_path, monkeypatch):
+    # monkeypatch restores the working directory after the test; a bare
+    # os.chdir leaked tmp_path into later tests that open tests/config/*.yaml.
+    monkeypatch.chdir(tmp_path)
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     _install_import_stubs()
@@ -185,7 +187,7 @@ def _vaso_frame(manifest, labels_by_dicom, head_structure):
 
 
 def _run_batch(tmp_path, monkeypatch, rows, labels_by_dicom):
-    ev = _load_external_validation(tmp_path)
+    ev = _load_external_validation(tmp_path, monkeypatch)
     work = tmp_path / "work"
     work.mkdir()
     csv_path = work / "batch.csv"

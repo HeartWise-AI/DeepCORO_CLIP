@@ -43,3 +43,24 @@ def test_checkpoint_with_an_arbitrary_object_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match="weights_only|Unsupported global"):
         _project(torch.device("cpu"))._load_checkpoint(str(path))
+
+
+def test_checkpoint_saved_with_numpy_1_scalar_name_loads(tmp_path: Path) -> None:
+    """A NumPy 1 checkpoint names the scalar constructor ``numpy.core.multiarray.scalar``."""
+    import io
+    import zipfile
+
+    saved = tmp_path / "saved.pt"
+    torch.save({"best_val_loss": np.float64(0.5)}, saved)
+    legacy = tmp_path / "legacy.pt"
+    with zipfile.ZipFile(saved) as source, zipfile.ZipFile(legacy, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename.endswith("data.pkl"):
+                data = data.replace(b"numpy._core.multiarray\n", b"numpy.core.multiarray\n")
+                assert b"numpy.core.multiarray\n" in data or np.__version__.startswith("1.")
+            target.writestr(item, data)
+
+    loaded = _project(torch.device("cpu"))._load_checkpoint(str(legacy))
+
+    assert loaded["best_val_loss"] == pytest.approx(0.5)

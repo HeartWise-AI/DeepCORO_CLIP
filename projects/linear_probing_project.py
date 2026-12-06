@@ -334,10 +334,28 @@ class VideoMILWrapper(torch.nn.Module):
 
 
 def _numpy_checkpoint_globals() -> list:
-    """Numpy scalar and dtype types that metric values saved in a checkpoint may use."""
+    """Numpy scalar and dtype types that metric values saved in a checkpoint may use.
+
+    The scalar constructor is also allowed under its NumPy 1 name
+    (``numpy.core.multiarray.scalar``) so checkpoints saved before NumPy 2 still load.
+    """
     core = getattr(np, "_core", None) or np.core
+    scalar = core.multiarray.scalar
     dtypes = [type(np.dtype(name)) for name in ("float64", "float32", "float16", "int64", "int32", "bool")]
-    return [core.multiarray.scalar, np.dtype, *dtypes]
+    allowed: list = [scalar, np.dtype, *dtypes]
+    if scalar.__module__ != "numpy.core.multiarray":
+        allowed.append((scalar, "numpy.core.multiarray.scalar"))
+    return allowed
+
+
+def _load_weights_only(path: str, map_location) -> Any:
+    """``torch.load(weights_only=True)`` with numpy metric types allowed when torch supports it."""
+    safe_globals = getattr(torch.serialization, "safe_globals", None)
+    if safe_globals is None:
+        return torch.load(path, map_location=map_location, weights_only=True)
+    with safe_globals(_numpy_checkpoint_globals()):
+        return torch.load(path, map_location=map_location, weights_only=True)
+
 
 @ProjectRegistry.register("DeepCORO_video_linear_probing")
 @ProjectRegistry.register("DeepCORO_video_linear_probing_cardio_syntax")
@@ -884,8 +902,7 @@ class LinearProbingProject(BaseProject):
             device = f"cuda:{device}"
         # weights_only=True: a checkpoint is tensors and plain containers. Unpickling arbitrary
         # objects would run code stored in the file. Numpy scalars (logged metrics) are allowed.
-        with torch.serialization.safe_globals(_numpy_checkpoint_globals()):
-            checkpoint: dict[str, Any] = torch.load(path, map_location=device, weights_only=True)
+        checkpoint: dict[str, Any] = _load_weights_only(path, device)
         return checkpoint
 
     def _load_and_fix_checkpoint(self, path: str) -> dict[str, Any]:

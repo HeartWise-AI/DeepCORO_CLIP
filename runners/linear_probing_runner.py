@@ -964,6 +964,9 @@ class LinearProbingRunner:
             "scheduler": self.lr_scheduler.state_dict() if self.lr_scheduler else None,
             "epoch": epoch,
             "scaler": self.scaler.state_dict() if self.scaler else None,
+            # Best so far, so a resumed run keeps selecting the best epoch over the whole run.
+            "best_val_loss": float(self.best_val_loss),
+            "best_epoch": int(self.best_epoch),
         }
         # Train-split z-scoring statistics, needed to de-normalize outputs at eval time.
         target_normalization = getattr(getattr(self.loss_fn, "loss_type", None), "target_normalization", None)

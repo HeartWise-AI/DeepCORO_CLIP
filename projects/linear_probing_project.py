@@ -881,6 +881,20 @@ class LinearProbingProject(BaseProject):
                     runner.scaler.load_state_dict(ck["scaler"])
                 start_epoch = int(ck.get("epoch", -1)) + 1
                 print(f"[RESUME] loaded {resume_path}; resuming at epoch {start_epoch}", flush=True)
+                # Restore the best validation loss so far. Without it the first resumed epoch always counts as a
+                # new best, and _save_checkpoint deletes the true best checkpoint. Older checkpoints lack the keys.
+                if ck.get("best_val_loss") is not None:
+                    runner.best_val_loss = float(ck["best_val_loss"])
+                    runner.best_epoch = int(ck.get("best_epoch", -1))
+                    print(
+                        f"[RESUME] best val loss so far {runner.best_val_loss:.6f} (epoch {runner.best_epoch})",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "[RESUME] WARNING: checkpoint has no best_val_loss; best-epoch tracking restarts from this epoch",
+                        flush=True,
+                    )
             runner.train(start_epoch=start_epoch, end_epoch=self.config.epochs)
         elif self.config.run_mode == RunMode.TEST:
             runner.test()
